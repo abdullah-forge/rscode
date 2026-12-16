@@ -4,6 +4,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::contextkey::Expr;
 use crate::menus::{Entry, MenuItem};
 use crate::workbench::goto_symbol::tests::open;
 
@@ -501,4 +502,42 @@ fn additional_actions_show_under_the_body_and_run_with_the_thread(cx: &mut TestA
         assert_eq!(titles, ["Accept", "Reject"]);
         assert_eq!(menu.args, [instance]);
     });
+}
+
+/// commentThreadWidget.ts sets `commentController` from `MainThreadCommentController.contextValue`, which is the
+/// controller's id (mainThreadComments.ts), so a `comments/commentThread/title` action whose `when` names the
+/// controller shows in the header. The extension host sends no `contextValue`: the features it updates carry only
+/// `reactionHandler` or `options`, and neither takes the key away.
+#[gpui::test]
+fn a_title_action_scoped_to_its_controller_shows_in_the_thread_header(cx: &mut TestAppContext) {
+    let (workbench, cx, _host, dir) = open(cx, "comment-controller-key", "one\ntwo\nthree\n");
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource, range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    workbench.update(cx, |workbench, _| {
+        for (id, title, when) in [("test.resolve", "Resolve", "commentController == review"), ("test.other", "Other", "commentController == other")] {
+            let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+            workbench.menus.push(MenuItem { menu: MenuId::CommentThreadTitle, entry, title: title.into(), group: "navigation".into(), order: 0., when: Expr::deserialize(when) });
+        }
+    });
+    let header = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let context = workbench.comment_thread_context(1, &workbench.comments.controllers[0].threads[0], window);
+            let titles = menu_actions(&workbench.menus, MenuId::CommentThreadTitle, &context).into_iter().filter_map(|action| match action {
+                MenuAction::Command { title, .. } => Some(title),
+                _ => None,
+            });
+            (context.get("commentController").cloned(), titles.collect::<Vec<_>>())
+        })
+    };
+    assert_eq!(header(cx), (Some(json!("review")), vec!["Resolve".to_string()]));
+    request("$updateCommentControllerFeatures", vec![json!(1), json!({ "reactionHandler": true })], cx);
+    assert_eq!(header(cx), (Some(json!("review")), vec!["Resolve".to_string()]));
+    request("$updateCommentControllerFeatures", vec![json!(1), json!({ "options": { "prompt": "Reply" } })], cx);
+    assert_eq!(header(cx), (Some(json!("review")), vec!["Resolve".to_string()]));
 }

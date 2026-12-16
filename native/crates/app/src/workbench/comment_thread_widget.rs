@@ -413,8 +413,9 @@ impl Workbench {
         let reply = self.comment_form(controller, thread.handle, None);
         context.insert("commentIsEmpty".into(), json!(reply.is_none_or(|form| self.form_text(form).is_empty())));
         let controller = self.comments.controllers.iter().find(|candidate| candidate.handle == controller);
-        if let Some(value) = controller.and_then(|controller| controller.context_value.as_ref()) {
-            context.insert("commentController".into(), json!(value));
+        // commentThreadWidget.ts: `MainThreadCommentController.contextValue`, which is the controller's id.
+        if let Some(controller) = controller.filter(|controller| !controller.id.is_empty()) {
+            context.insert("commentController".into(), json!(controller.id));
         }
         if let Some(value) = &thread.context_value {
             context.insert("commentThread".into(), json!(value));
